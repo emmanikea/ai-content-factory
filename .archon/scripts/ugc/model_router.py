@@ -71,11 +71,13 @@ def load_metrics(path: Path | str | None = None) -> dict[tuple[str, str], dict[s
     buckets: dict[tuple[str, str], dict[str, float]] = {}
     for row in payload.get("models") or []:
         key = (str(row.get("provider")), str(row.get("model_id")))
-        bucket = buckets.setdefault(key, {"attempts": 0.0, "passes": 0.0, "total_cost": 0.0, "usable_seconds": 0.0})
+        bucket = buckets.setdefault(key, {"attempts": 0.0, "passes": 0.0, "total_cost": 0.0, "usable_seconds": 0.0, "incomplete": 0.0})
         bucket["attempts"] += float(row.get("attempts") or 0)
         bucket["passes"] += float(row.get("passes") or 0)
         bucket["total_cost"] += float(row.get("total_cost_usd") or 0)
         bucket["usable_seconds"] += float(row.get("usable_seconds") or 0)
+        if row.get("cost_complete") is False or row.get("unknown_cost_attempts"):
+            bucket["incomplete"] = 1.0
     result: dict[tuple[str, str], dict[str, Any]] = {}
     for key, bucket in buckets.items():
         attempts = int(bucket["attempts"])
@@ -83,7 +85,8 @@ def load_metrics(path: Path | str | None = None) -> dict[tuple[str, str], dict[s
             "attempts": attempts,
             "pass_rate": (bucket["passes"] / attempts) if attempts else None,
             "cost_per_usable_second": (
-                bucket["total_cost"] / bucket["usable_seconds"] if bucket["usable_seconds"] > 0 else None
+                bucket["total_cost"] / bucket["usable_seconds"]
+                if bucket["usable_seconds"] > 0 and not bucket["incomplete"] else None
             ),
         }
     return result

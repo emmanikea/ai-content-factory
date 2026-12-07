@@ -146,6 +146,42 @@ class BenchmarkMetricsTests(unittest.TestCase):
         self.assertEqual(row["usable_seconds"], 5.0)
         self.assertEqual(row["cost_per_usable_second_usd"], 0.2)
 
+    def job_no_cost(self) -> dict:
+        job = self.job()
+        del job["estimated_cost_usd"]
+        return job
+
+    def test_missing_cost_is_unknown_not_zero_on_success_and_failure(self) -> None:
+        ok = build_benchmark_event(self.job_no_cost(), self.qa("pass"))
+        bad = build_generation_failure_event(self.job_no_cost(), failure_code="timeout")
+        for event in (ok, bad):
+            self.assertIsNone(event["cost_used_usd"])
+            self.assertIsNone(event["estimated_cost_usd"])
+            self.assertEqual(event["cost_source"], "unknown")
+            self.assertFalse(event["cost_known"])
+
+    def test_summary_withholds_cost_per_second_when_any_cost_unknown(self) -> None:
+        events = [
+            build_benchmark_event(self.job(), self.qa("pass"), actual_cost_usd=0.5),
+            build_generation_failure_event(self.job_no_cost(), failure_code="timeout"),
+        ]
+        row = summarize_events(events)["models"][0]
+        self.assertFalse(row["cost_complete"])
+        self.assertEqual(row["unknown_cost_attempts"], 1)
+        self.assertIsNone(row["cost_per_usable_second_usd"])
+
+    def test_router_ignores_cost_for_incomplete_rows(self) -> None:
+        import json, tempfile
+        from model_router import load_metrics
+        events = [
+            build_benchmark_event(self.job(), self.qa("pass"), actual_cost_usd=0.5),
+            build_benchmark_event(self.job_no_cost(), self.qa("fail")),
+        ]
+        with tempfile.NamedTemporaryFile("w", suffix=".json", delete=False) as f:
+            json.dump(summarize_events(events), f)
+        m = load_metrics(f.name)
+        self.assertIsNone(next(iter(m.values()))["cost_per_usable_second"])
+
     def test_summary_counts_generation_failures_before_qa(self) -> None:
         events = [
             build_generation_failure_event(self.job(), failure_code="timeout", actual_cost_usd=0.5),

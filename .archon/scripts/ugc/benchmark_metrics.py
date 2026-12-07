@@ -40,7 +40,7 @@ def _provider_model(job: dict[str, Any]) -> str | None:
     return None
 
 
-def _estimated_cost(job: dict[str, Any], provider_provenance: dict[str, Any] | None = None) -> float:
+def _estimated_cost(job: dict[str, Any], provider_provenance: dict[str, Any] | None = None) -> float | None:
     for key in ("estimated_cost_usd", "expected_cost_usd"):
         value = job.get(key)
         if isinstance(value, (int, float)):
@@ -68,7 +68,8 @@ def _estimated_cost(job: dict[str, Any], provider_provenance: dict[str, Any] | N
                 rate = provenance.get(rate_key)
                 if isinstance(rate, (int, float)):
                     return max(0.0, float(rate) * float(duration))
-    return 0.0
+    # Unknown is not free: callers must carry None, never a fabricated $0.
+    return None
 
 
 def _cost_evidence_type(job: dict[str, Any]) -> str | None:
@@ -127,6 +128,12 @@ def _base_event(
 ) -> dict[str, Any]:
     estimated = _estimated_cost(job, provider_provenance)
     cost = estimated if actual_cost_usd is None else float(actual_cost_usd)
+    if actual_cost_usd is not None:
+        source = actual_cost_source or "actual"
+    elif estimated is not None:
+        source = "estimate"
+    else:
+        source = "unknown"
     provenance = job.get("provenance") or {}
     return {
         "event_id": str(uuid.uuid4()),
@@ -141,10 +148,11 @@ def _base_event(
         "prompt_strategy": provenance.get("prompt_strategy"),
         "prompt_compiler_version": provenance.get("prompt_compiler_version"),
         "attempt_number": int(attempt_number),
-        "estimated_cost_usd": round(estimated, 6),
+        "estimated_cost_usd": round(estimated, 6) if estimated is not None else None,
         "actual_cost_usd": round(float(actual_cost_usd), 6) if actual_cost_usd is not None else None,
-        "cost_used_usd": round(cost, 6),
-        "cost_source": actual_cost_source or ("actual" if actual_cost_usd is not None else "estimate"),
+        "cost_used_usd": round(cost, 6) if cost is not None else None,
+        "cost_known": cost is not None,
+        "cost_source": source,
         "cost_evidence_type": _cost_evidence_type(job),
         "rights_evidence": provenance.get("rights_evidence"),
     }
@@ -231,7 +239,9 @@ def summarize_events(events: list[dict[str, Any]]) -> dict[str, Any]:
         passes = sum(1 for x in items if x.get("qa_status") == "pass")
         failures = sum(1 for x in items if x.get("qa_status") == "fail")
         needs_review = sum(1 for x in items if x.get("qa_status") == "needs_review")
-        total_cost = sum(float(x.get("cost_used_usd") or 0) for x in items)
+        unknown_cost = sum(1 for x in items if x.get("cost_used_usd") is None)
+        cost_complete = unknown_cost == 0
+        total_cost = sum(float(x["cost_used_usd"]) for x in items if x.get("cost_used_usd") is not None)
         usable_seconds = sum(float(x.get("usable_seconds") or 0) for x in items)
         scored = [float(x["qa_score"]) for x in items if isinstance(x.get("qa_score"), (int, float))]
         rows.append({
@@ -244,8 +254,11 @@ def summarize_events(events: list[dict[str, Any]]) -> dict[str, Any]:
             "needs_review": needs_review,
             "pass_rate": round(passes / attempts, 4) if attempts else 0.0,
             "total_cost_usd": round(total_cost, 4),
+            "known_cost_usd": round(total_cost, 4),
+            "unknown_cost_attempts": unknown_cost,
+            "cost_complete": cost_complete,
             "usable_seconds": round(usable_seconds, 3),
-            "cost_per_usable_second_usd": round(total_cost / usable_seconds, 4) if usable_seconds > 0 else None,
+            "cost_per_usable_second_usd": round(total_cost / usable_seconds, 4) if usable_seconds > 0 and cost_complete else None,
             "average_qa_score": round(sum(scored) / len(scored), 2) if scored else None,
             "actual_cost_samples": sum(1 for x in items if x.get("actual_cost_usd") is not None),
             "generation_failures_before_qa": sum(1 for x in items if x.get("generation_failed_before_qa") is True),

@@ -52,7 +52,7 @@ The record gets:
 qa_status = fail
 usable = false
 usable_seconds = 0
-cost_used_usd = actual cost when known, otherwise the preserved estimate
+cost_used_usd = actual cost when known, otherwise the preserved estimate; null (cost_source "unknown") when neither exists. Summaries withhold cost_per_usable_second_usd (cost_complete=false) while any attempt has unknown cost.
 ```
 
 ## Summarize
