@@ -50,6 +50,63 @@ class LocalStoreTests(unittest.TestCase):
             with self.assertRaises(ValueError):
                 store.put("artifacts", "../escape", {"x": 1})
 
+    def test_concurrent_writers_with_same_expected_version_only_one_wins(self) -> None:
+        import threading
+        with tempfile.TemporaryDirectory() as temp:
+            store = LocalStore(temp)
+            store.put("jobs", "j", {"v": 0})
+            barrier = threading.Barrier(8)
+            results: list[str] = []
+
+            def writer(n: int) -> None:
+                barrier.wait()
+                try:
+                    LocalStore(temp).put("jobs", "j", {"v": n}, expected_version=1)
+                    results.append("ok")
+                except StoreConflict:
+                    results.append("conflict")
+
+            threads = [threading.Thread(target=writer, args=(n,)) for n in range(1, 9)]
+            for t in threads:
+                t.start()
+            for t in threads:
+                t.join()
+            self.assertEqual(results.count("ok"), 1)
+            self.assertEqual(results.count("conflict"), 7)
+            self.assertEqual(store.get_envelope("jobs", "j")["store_version"], 2)
+
+    def test_concurrent_delete_and_put_with_same_version_conflict(self) -> None:
+        import threading
+        for _ in range(20):
+            with tempfile.TemporaryDirectory() as temp:
+                store = LocalStore(temp)
+                store.put("jobs", "j", {"v": 0})
+                barrier = threading.Barrier(2)
+                outcomes: dict[str, str] = {}
+
+                def put() -> None:
+                    barrier.wait()
+                    try:
+                        LocalStore(temp).put("jobs", "j", {"v": 1}, expected_version=1)
+                        outcomes["put"] = "ok"
+                    except StoreConflict:
+                        outcomes["put"] = "conflict"
+
+                def delete() -> None:
+                    barrier.wait()
+                    try:
+                        LocalStore(temp).delete("jobs", "j", expected_version=1)
+                        outcomes["delete"] = "ok"
+                    except StoreConflict:
+                        outcomes["delete"] = "conflict"
+
+                ts = [threading.Thread(target=put), threading.Thread(target=delete)]
+                for t in ts:
+                    t.start()
+                for t in ts:
+                    t.join()
+                self.assertEqual(sorted(outcomes.values()), ["conflict", "ok"], outcomes)
+
 
 if __name__ == "__main__":
     unittest.main()

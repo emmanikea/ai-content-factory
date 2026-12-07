@@ -15,9 +15,10 @@ import os
 from datetime import date, datetime, time, timezone
 from typing import Any
 
-from local_store import LocalStore
+from local_store import LocalStore, StoreConflict
 
 COLLECTION = "revocations"
+PROPAGATION_RETRIES = 10
 
 
 def _now() -> datetime:
@@ -97,6 +98,23 @@ def _revocation_marker(record: dict[str, Any]) -> dict[str, Any]:
     }
 
 
+def _revoked_document(collection: str, document: dict[str, Any], marker: dict[str, Any]) -> dict[str, Any] | None:
+    updated = copy.deepcopy(document)
+    if collection == "jobs":
+        updated["rights_approved"] = False
+        updated["approved_for_spend"] = False
+        updated["rights_status"] = "revoked"
+        updated["revocation"] = marker
+    elif collection == "artifacts":
+        updated["rights_status"] = "revoked"
+        updated["reuse_blocked"] = True
+        updated["distribution_review_required"] = True
+        updated["revocation"] = marker
+    else:
+        return None
+    return updated
+
+
 def _propagate_collection(
     store: LocalStore,
     collection: str,
@@ -106,26 +124,24 @@ def _propagate_collection(
     affected: list[str] = []
     marker = _revocation_marker(record)
     for row in store.list(collection):
-        document = store.get(collection, row["id"])
-        if not document or _document_creator_id(document) != creator_id:
-            continue
-        updated = copy.deepcopy(document)
-        if collection == "jobs":
-            updated["rights_approved"] = False
-            updated["approved_for_spend"] = False
-            updated["rights_status"] = "revoked"
-            updated["revocation"] = marker
-        elif collection == "artifacts":
-            updated["rights_status"] = "revoked"
-            updated["reuse_blocked"] = True
-            updated["distribution_review_required"] = True
-            updated["revocation"] = marker
-        else:
-            continue
-        if updated == document:
-            continue
-        store.put(collection, row["id"], updated, expected_version=int(row["store_version"]))
-        affected.append(row["id"])
+        # A concurrent writer may bump the version between read and put; re-read and retry so
+        # propagation is never silently dropped.
+        for attempt in range(PROPAGATION_RETRIES):
+            envelope = store.get_envelope(collection, row["id"])
+            document = None if envelope is None else envelope["document"]
+            if not document or _document_creator_id(document) != creator_id:
+                break
+            updated = _revoked_document(collection, document, marker)
+            if updated is None or updated == document:
+                break
+            try:
+                store.put(collection, row["id"], updated, expected_version=int(envelope["store_version"]))
+            except StoreConflict:
+                if attempt == PROPAGATION_RETRIES - 1:
+                    raise
+                continue
+            affected.append(row["id"])
+            break
     return affected
 
 

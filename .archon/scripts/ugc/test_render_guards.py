@@ -110,6 +110,30 @@ class RenderGuardTests(unittest.TestCase):
         )
         self.assertEqual(decision.action, "stop")
 
+    def test_job_carries_creator_id_top_level(self) -> None:
+        job = build_job(
+            self.spec(),
+            "s1",
+            {"rights_approved": True, "creator_image_url": "https://example.com/creator.jpg"},
+        )
+        self.assertEqual(job["creator_id"], "creator-a")
+
+    def test_job_creator_id_falls_back_to_assets_and_conflict_is_rejected(self) -> None:
+        spec = self.spec()
+        spec.pop("creator_id")
+        job = build_job(
+            spec,
+            "s1",
+            {"rights_approved": True, "creator_id": "creator-b", "creator_image_url": "https://example.com/c.jpg"},
+        )
+        self.assertEqual(job["creator_id"], "creator-b")
+        with self.assertRaisesRegex(ValueError, "creator_id"):
+            build_job(
+                self.spec(),
+                "s1",
+                {"rights_approved": True, "creator_id": "creator-b", "creator_image_url": "https://example.com/c.jpg"},
+            )
+
 
 if __name__ == "__main__":
     unittest.main()

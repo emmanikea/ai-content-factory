@@ -34,3 +34,15 @@ jobs:
         run: python -m pip install 'jsonschema>=4.23,<5'
       - name: Run UGC unit tests
         run: python -m unittest discover -v -p 'test_*.py'
+  node-provider-guards:
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: ugc-studio/providers/fal
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - name: Run provider guard tests
+        run: node --test

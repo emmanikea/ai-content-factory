@@ -3,17 +3,19 @@ import fs from 'node:fs/promises';
 import path from 'node:path';
 import process from 'node:process';
 import { fal } from '@fal-ai/client';
+import { assertCreatorActiveForLive } from './revocation_guard.mjs';
 
 function parseArgs(argv) {
-  const args = { live: false, job: null, outdir: null };
+  const args = { live: false, job: null, outdir: null, storeDir: process.env.UGC_STORE_DIR ?? 'ugc-studio/data' };
   for (let i = 2; i < argv.length; i++) {
     const value = argv[i];
     if (value === '--live') args.live = true;
     else if (value === '--job') args.job = argv[++i];
     else if (value === '--outdir') args.outdir = argv[++i];
+    else if (value === '--store-dir') args.storeDir = argv[++i];
     else throw new Error(`Unknown argument: ${value}`);
   }
-  if (!args.job) throw new Error('Usage: node render.mjs --job job.json [--outdir dir] [--live]');
+  if (!args.job) throw new Error('Usage: node render.mjs --job job.json [--outdir dir] [--store-dir dir] [--live]');
   return args;
 }
 
@@ -67,6 +69,9 @@ async function main() {
   if (job.approved_for_spend !== true) {
     throw new Error('Live render blocked: job.approved_for_spend must be true.');
   }
+
+  // Re-check current revocation state immediately before submission (not just saved booleans).
+  await assertCreatorActiveForLive(job, { storeDir: args.storeDir });
 
   const outdir = path.resolve(args.outdir ?? path.join(process.cwd(), 'fal-output'));
   await fs.mkdir(outdir, { recursive: true });

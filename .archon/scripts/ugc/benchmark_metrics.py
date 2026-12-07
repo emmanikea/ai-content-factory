@@ -234,7 +234,7 @@ def summarize_events(events: list[dict[str, Any]]) -> dict[str, Any]:
         grouped[key].append(event)
 
     rows = []
-    for (provider, model, prompt_strategy), items in sorted(grouped.items()):
+    for (provider, model, prompt_strategy), items in sorted(grouped.items(), key=lambda kv: (kv[0][0], kv[0][1], kv[0][2] is not None, kv[0][2] or "")):
         attempts = len(items)
         passes = sum(1 for x in items if x.get("qa_status") == "pass")
         failures = sum(1 for x in items if x.get("qa_status") == "fail")

@@ -133,6 +133,12 @@ def build_job(spec: dict[str, Any], shot_id: str, assets: dict[str, Any]) -> dic
     if route["provider"] != "fal":
         raise ValueError(f"shot routes to {route['provider']!r}, not fal")
 
+    spec_creator = spec.get("creator_id")
+    assets_creator = assets.get("creator_id")
+    if spec_creator and assets_creator and spec_creator != assets_creator:
+        raise ValueError("creator_id mismatch between spec and assets; refusing to compile job")
+    creator_id = spec_creator or assets_creator
+
     model_id = route["model"]
     compiled_prompt = compile_shot_prompt(
         shot,
@@ -153,6 +159,7 @@ def build_job(spec: dict[str, Any], shot_id: str, assets: dict[str, Any]) -> dic
         "campaign_id": spec.get("campaign_id"),
         "concept_id": spec.get("concept_id"),
         "shot_id": shot_id,
+        "creator_id": creator_id,
         "provider": "fal",
         "model_id": model_id,
         "estimated_cost_usd": route["estimated_cost_usd"],
@@ -165,7 +172,7 @@ def build_job(spec: dict[str, Any], shot_id: str, assets: dict[str, Any]) -> dic
             "resolution": resolution,
             "aspect_ratio": aspect_ratio,
             "rights_mode": spec.get("rights_mode"),
-            "creator_id": spec.get("creator_id"),
+            "creator_id": creator_id,
             "source_type": shot.get("source_type"),
             "rights_evidence": assets.get("rights_evidence"),
             "rights_decision": assets.get("rights_decision"),

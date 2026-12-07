@@ -12,9 +12,16 @@ import json
 import os
 import re
 import tempfile
+from contextlib import contextmanager
 from datetime import datetime, timezone
 from pathlib import Path
-from typing import Any
+from typing import Any, Iterator
+
+try:  # POSIX
+    import fcntl
+except ImportError:  # pragma: no cover - Windows
+    fcntl = None  # type: ignore[assignment]
+    import msvcrt
 
 COLLECTIONS = {
     "campaigns",
@@ -48,6 +55,30 @@ class LocalStore:
             raise ValueError("record id must be 1-128 characters using letters, numbers, dot, underscore or dash")
         return self._collection(collection) / f"{record_id}.json"
 
+    @contextmanager
+    def _record_lock(self, collection: str, record_id: str) -> Iterator[None]:
+        """Exclusive per-record lock serializing check-and-replace across threads and processes."""
+        path = self._path(collection, record_id)
+        path.parent.mkdir(parents=True, exist_ok=True)
+        lock_path = path.parent / f".{record_id}.lock"
+        fd = os.open(lock_path, os.O_RDWR | os.O_CREAT, 0o644)
+        try:
+            if fcntl is not None:
+                fcntl.flock(fd, fcntl.LOCK_EX)
+            else:  # pragma: no cover - Windows
+                os.lseek(fd, 0, os.SEEK_SET)
+                msvcrt.locking(fd, msvcrt.LK_LOCK, 1)
+            yield
+        finally:
+            try:
+                if fcntl is not None:
+                    fcntl.flock(fd, fcntl.LOCK_UN)
+                else:  # pragma: no cover - Windows
+                    os.lseek(fd, 0, os.SEEK_SET)
+                    msvcrt.locking(fd, msvcrt.LK_UNLCK, 1)
+            finally:
+                os.close(fd)
+
     def get_envelope(self, collection: str, record_id: str) -> dict[str, Any] | None:
         path = self._path(collection, record_id)
         if not path.exists():
@@ -67,46 +98,48 @@ class LocalStore:
         expected_version: int | None = None,
     ) -> dict[str, Any]:
         path = self._path(collection, record_id)
-        current = self.get_envelope(collection, record_id)
-        current_version = int(current["store_version"]) if current else 0
-        if expected_version is not None and expected_version != current_version:
-            raise StoreConflict(
-                f"version conflict for {collection}/{record_id}: expected {expected_version}, current {current_version}"
-            )
-        now = datetime.now(timezone.utc).isoformat()
-        envelope = {
-            "collection": collection,
-            "id": record_id,
-            "store_version": current_version + 1,
-            "created_at": current.get("created_at") if current else now,
-            "updated_at": now,
-            "document": document,
-        }
-        path.parent.mkdir(parents=True, exist_ok=True)
-        fd, temp_name = tempfile.mkstemp(prefix=f".{record_id}.", suffix=".tmp", dir=str(path.parent))
-        try:
-            with os.fdopen(fd, "w", encoding="utf-8") as handle:
-                json.dump(envelope, handle, indent=2)
-                handle.write("\n")
-                handle.flush()
-                os.fsync(handle.fileno())
-            os.replace(temp_name, path)
-        finally:
-            if os.path.exists(temp_name):
-                os.unlink(temp_name)
+        with self._record_lock(collection, record_id):
+            current = self.get_envelope(collection, record_id)
+            current_version = int(current["store_version"]) if current else 0
+            if expected_version is not None and expected_version != current_version:
+                raise StoreConflict(
+                    f"version conflict for {collection}/{record_id}: expected {expected_version}, current {current_version}"
+                )
+            now = datetime.now(timezone.utc).isoformat()
+            envelope = {
+                "collection": collection,
+                "id": record_id,
+                "store_version": current_version + 1,
+                "created_at": current.get("created_at") if current else now,
+                "updated_at": now,
+                "document": document,
+            }
+            path.parent.mkdir(parents=True, exist_ok=True)
+            fd, temp_name = tempfile.mkstemp(prefix=f".{record_id}.", suffix=".tmp", dir=str(path.parent))
+            try:
+                with os.fdopen(fd, "w", encoding="utf-8") as handle:
+                    json.dump(envelope, handle, indent=2)
+                    handle.write("\n")
+                    handle.flush()
+                    os.fsync(handle.fileno())
+                os.replace(temp_name, path)
+            finally:
+                if os.path.exists(temp_name):
+                    os.unlink(temp_name)
         return envelope
 
     def delete(self, collection: str, record_id: str, *, expected_version: int | None = None) -> bool:
         path = self._path(collection, record_id)
-        current = self.get_envelope(collection, record_id)
-        if current is None:
-            return False
-        if expected_version is not None and int(current["store_version"]) != expected_version:
-            raise StoreConflict(
-                f"version conflict for {collection}/{record_id}: expected {expected_version}, current {current['store_version']}"
-            )
-        path.unlink()
-        return True
+        with self._record_lock(collection, record_id):
+            current = self.get_envelope(collection, record_id)
+            if current is None:
+                return False
+            if expected_version is not None and int(current["store_version"]) != expected_version:
+                raise StoreConflict(
+                    f"version conflict for {collection}/{record_id}: expected {expected_version}, current {current['store_version']}"
+                )
+            path.unlink()
+            return True
 
     def list(self, collection: str) -> list[dict[str, Any]]:
         directory = self._collection(collection)

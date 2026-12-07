@@ -199,6 +199,16 @@ class BenchmarkMetricsTests(unittest.TestCase):
         self.assertEqual(row["needs_review"], 1)
         self.assertIsNone(row["cost_per_usable_second_usd"])
 
+    def test_summary_handles_mixed_missing_and_string_prompt_strategy(self) -> None:
+        with_strategy = build_benchmark_event(self.job(), self.qa("pass"))
+        job_no_strategy = self.job()
+        job_no_strategy["provenance"].pop("prompt_strategy")
+        without_strategy = build_benchmark_event(job_no_strategy, self.qa("pass"))
+        summary = summarize_events([with_strategy, without_strategy])
+        strategies = [row["prompt_strategy"] for row in summary["models"]]
+        self.assertEqual(sorted(strategies, key=lambda x: (x is not None, x or "")), [None, "image_to_video_motion_first"])
+        self.assertEqual(len(strategies), 2)
+
 
 if __name__ == "__main__":
     unittest.main()

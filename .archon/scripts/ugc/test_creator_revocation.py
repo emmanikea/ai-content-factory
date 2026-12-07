@@ -125,6 +125,23 @@ class CreatorRevocationTests(unittest.TestCase):
             with self.assertRaisesRegex(ValueError, "already has a revocation"):
                 record_revocation(store, "creator-a", reason="second")
 
+    def test_normally_compiled_job_is_associated_and_disabled_on_revocation(self) -> None:
+        from build_fal_job import build_job
+        spec = {
+            "version": "1.0", "campaign_id": "c", "concept_id": "x", "aspect_ratio": "9:16",
+            "creator_id": "creator-a", "rights_mode": "creative_dna_only", "quality_tier": "standard",
+            "shots": [{"id": "s1", "start": 0, "end": 5, "source_type": "creator_generated",
+                       "purpose": "hook", "visual_direction": "Natural reaction"}],
+        }
+        job = build_job(spec, "s1", {"rights_approved": True, "creator_image_url": "https://example.com/c.jpg"})
+        self.assertEqual(job["creator_id"], "creator-a")
+        with tempfile.TemporaryDirectory() as temp:
+            store = LocalStore(temp)
+            store.put("jobs", "compiled", job)
+            result = record_revocation(store, "creator-a", reason="withdrawn")
+            self.assertEqual(result["affected_jobs"], ["compiled"])
+            self.assertFalse(store.get("jobs", "compiled")["rights_approved"])
+
 
 if __name__ == "__main__":
     unittest.main()
